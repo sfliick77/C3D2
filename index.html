@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Color Floor 3D - 2 Players (Tela Dividida)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html,body { margin:0; height:100%; overflow:hidden; font-family: Arial, sans-serif; background:#071022; color:#fff; }
+    #ui {
+      position:absolute; left:12px; top:12px; z-index:20; display:flex; gap:12px;
+    }
+    .panel {
+      background: rgba(0,0,0,0.45); padding:10px 12px; border-radius:10px; display:flex; gap:10px; align-items:center;
+    }
+    button { padding:10px 14px; border-radius:8px; border:none; background:#2b6cff; color:#fff; cursor:pointer; font-weight:600; }
+    .targetBox { width:110px; height:44px; border-radius:8px; display:flex; align-items:center; justify-content:center; color:#000; font-weight:700; }
+    #centerMsg {
+      position:absolute; left:50%; top:45%; transform:translateX(-50%); z-index:21; background:rgba(0,0,0,0.75); padding:16px 20px; border-radius:10px; display:none;
+    }
+    .hudRight { position:absolute; right:12px; top:12px; z-index:20; display:flex; gap:12px; }
+    .small { font-size:13px; color:#ddd; }
+    #controlsHint { position:absolute; left:12px; bottom:12px; z-index:20; background:rgba(0,0,0,0.45); padding:8px 10px; border-radius:8px; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div class="panel">
+      <button id="startBtn">Iniciar / Recomeçar</button>
+    </div>
+    <div class="panel" id="p1panel">
+      <div style="display:flex;flex-direction:column;">
+        <div class="small">Player 1 (WASD)</div>
+        <div>Tempo: <span id="timer1">0</span>s</div>
+      </div>
+      <div class="targetBox" id="target1">—</div>
+    </div>
+    <div class="panel" id="p2panel">
+      <div style="display:flex;flex-direction:column;">
+        <div class="small">Player 2 (Setas)</div>
+        <div>Tempo: <span id="timer2">0</span>s</div>
+      </div>
+      <div class="targetBox" id="target2">—</div>
+    </div>
+  </div>
+
+  <div class="hudRight">
+    <div class="panel small">Rodada: <span id="round">0</span></div>
+  </div>
+
+  <div id="centerMsg"></div>
+  <div id="controlsHint">P1: W A S D + Espaço &nbsp;|&nbsp; P2: ← ↑ → ↓ + N (pular)</div>
+
+  <!-- three.js -->
+  <script src="https://unpkg.com/three@0.154.0/build/three.min.js"></script>
+
+  <script>
+  // CONFIG
+  const GRID_N = 10;
+  const BLOCK_SIZE = 3.0;
+  const SPAWN_HEIGHT = 20;
+  const COLORS = [
+    0xff3b30, 0x007aff, 0x34c759, 0xffcc00,
+    0xaf52de, 0xff9500, 0x5ac8fa, 0xff2d55
+  ];
+  const ROUND_TIME = 10;
+
+  // SCENE / RENDER
+  let renderer, scene;
+  let cam1, cam2;
+  let clock;
+
+  // WORLD
+  let groundParent;
+  let blocks = []; // {mesh, colorInt, falling, visible}
+
+  // PLAYERS
+  let player1, player2;
+  let v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+  let keys = {};
+
+  // GAME STATE
+  let target1 = null, target2 = null;
+  let timer = ROUND_TIME;
+  let timerInterval = null;
+  let round = 0;
+  let music;
+
+  // UI
+  const startBtn = document.getElementById('startBtn');
+  const target1Box = document.getElementById('target1');
+  const target2Box = document.getElementById('target2');
+  const timer1El = document.getElementById('timer1');
+  const timer2El = document.getElementById('timer2');
+  const roundEl = document.getElementById('round');
+  const centerMsg = document.getElementById('centerMsg');
+
+  init();
+  animate();
+
+  function init() {
+    // Renderer
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // Scene & Cameras
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x9ad0ff);
+
+    cam1 = new THREE.PerspectiveCamera(60, 0.5 * window.innerWidth / window.innerHeight, 0.1, 1000);
+    cam2 = new THREE.PerspectiveCamera(60, 0.5 * window.innerWidth / window.innerHeight, 0.1, 1000);
+    cam1.position.set(0, 28, 32);
+    cam2.position.set(0, 28, 32);
+
+    // Lights
+    const amb = new THREE.AmbientLight(0xffffff, 0.55);
+    scene.add(amb);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+    dir.position.set(40,80,20);
+    dir.castShadow = true;
+    scene.add(dir);
+
+    // floor far below
+    const floorGeom = new THREE.PlaneGeometry(500,500);
+    const floorMat = new THREE.MeshBasicMaterial({ color: 0x060607 });
+    const globalFloor = new THREE.Mesh(floorGeom, floorMat);
+    globalFloor.rotation.x = -Math.PI/2;
+    globalFloor.position.y = -120;
+    scene.add(globalFloor);
+
+    // groundParent & blocks
+    groundParent = new THREE.Group();
+    scene.add(groundParent);
+    createGridShared();
+
+    // players (two cubinhos)
+    const g = new THREE.BoxGeometry(1.2, 1.6, 1.2);
+    const m1 = new THREE.MeshStandardMaterial({ color: 0x222222 });
+    const m2 = new THREE.MeshStandardMaterial({ color: 0x111111 });
+    player1 = new THREE.Mesh(g, m1);
+    player2 = new THREE.Mesh(g, m2);
+    player1.castShadow = player2.castShadow = true;
+    scene.add(player1);
+    scene.add(player2);
+
+    resetPlayersAboveInitial();
+
+    // Clock
+    clock = new THREE.Clock();
+
+    // Music
+    music = new Audio('https://github.com/sfliick77/Relaxed-scene/raw/main/Relaxed%20Scene(MP3_160K).mp3');
+    music.loop = true;
+    music.volume = 0.6;
+
+    // Events
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', (e) => keys[e.code] = true);
+    window.addEventListener('keyup', (e) => keys[e.code] = false);
+    startBtn.addEventListener('click', onStartClicked);
+  }
+
+  function onResize() {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    cam1.aspect = 0.5 * window.innerWidth / window.innerHeight;
+    cam2.aspect = 0.5 * window.innerWidth / window.innerHeight;
+    cam1.updateProjectionMatrix();
+    cam2.updateProjectionMatrix();
+  }
+
+  function createGridShared() {
+    // Limpa
+    while (groundParent.children.length) groundParent.remove(groundParent.children[0]);
+    blocks = [];
+    const half = (GRID_N * BLOCK_SIZE) / 2;
+    const boxGeom = new THREE.BoxGeometry(BLOCK_SIZE, 1.2, BLOCK_SIZE);
+    for (let i=0;i<GRID_N;i++){
+      for (let j=0;j<GRID_N;j++){
+        const color = COLORS[Math.floor(Math.random()*COLORS.length)];
+        const mat = new THREE.MeshStandardMaterial({ color });
+        const mesh = new THREE.Mesh(boxGeom, mat);
+        mesh.position.set(
+          (i * BLOCK_SIZE) - half + BLOCK_SIZE/2,
+          0,
+          (j * BLOCK_SIZE) - half + BLOCK_SIZE/2
+        );
+        mesh.receiveShadow = true;
+        groundParent.add(mesh);
+        blocks.push({ mesh, colorInt: color, i, j, falling:false, visible:true });
+      }
+    }
+  }
+
+  function randomChoice(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+
+  // START / ROUND
+  function onStartClicked(){
+    music.play().catch(()=>{});
+    startRound();
+  }
+
+  function startRound(){
+    round++;
+    roundEl.innerText = round;
+    // recria grid (restaura blocos)
+    createGridShared();
+
+    // novas cores alvo para cada player
+    target1 = randomChoice(COLORS);
+    target2 = randomChoice(COLORS);
+
+    // Atualiza UI
+    target1Box.style.background = '#'+target1.toString(16).padStart(6,'0');
+    target1Box.innerText = 'Alvo P1';
+    target2Box.style.background = '#'+target2.toString(16).padStart(6,'0');
+    target2Box.innerText = 'Alvo P2';
+
+    // reseta players acima
+    resetPlayersAboveInitial();
+
+    // timer sincronizado
+    timer = ROUND_TIME;
+    timer1El.innerText = timer;
+    timer2El.innerText = timer;
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = setInterval(()=>{
+      timer--;
+      timer1El.innerText = timer;
+      timer2El.innerText = timer;
+      if (timer<=0){
+        clearInterval(timerInterval);
+        onTimeUp();
+      }
+    },1000);
+  }
+
+  function resetPlayersAboveInitial(){
+    // player1 à esquerda, player2 à direita
+    const halfArea = (GRID_N * BLOCK_SIZE)/2;
+    player1.position.set(- (BLOCK_SIZE*2), SPAWN_HEIGHT, 0);
+    player2.position.set((BLOCK_SIZE*2), SPAWN_HEIGHT, 0);
+    v1.set(0,0,0); v2.set(0,0,0);
+    player1.userData.falling = false;
+    player2.userData.falling = false;
+  }
+
+  function onTimeUp(){
+    const now = performance.now();
+    // marcamos blocos para cair se NÃO tiverem a cor de nenhum dos dois
+    blocks.forEach(b => {
+      const c = b.colorInt;
+      if (c !== target1 && c !== target2){
+        b.falling = true;
+        b.fallStartTime = now;
+      } else {
+        b.falling = false;
+      }
+    });
+
+    // checa cada jogador individualmente se está em seu bloco correto
+    const b1 = getBlockUnder(player1);
+    const b2 = getBlockUnder(player2);
+
+    const p1ok = b1 && b1.colorInt === target1;
+    const p2ok = b2 && b2.colorInt === target2;
+
+    if (!p1ok) {
+      player1.userData.falling = true;
+      player1.userData.fallStart = performance.now();
+    }
+    if (!p2ok) {
+      player2.userData.falling = true;
+      player2.userData.fallStart = performance.now();
+    }
+
+    // Mensagens e reinício: se ambos sobrevivem -> próxima rodada. Se alguém perdeu -> mensagem e recomeçar.
+    setTimeout(()=>{
+      if (!p1ok && !p2ok){
+        showCenterMessage('Ambos perderam! Clique para recomeçar.', ()=> startRound());
+      } else if (!p1ok){
+        showCenterMessage('Player 2 venceu! Player 1 caiu. Clique para recomeçar.', ()=> startRound());
+      } else if (!p2ok){
+        showCenterMessage('Player 1 venceu! Player 2 caiu. Clique para recomeçar.', ()=> startRound());
+      } else {
+        showCenterMessage('Ambos sobreviveram! Próxima rodada...', ()=> startRound());
+      }
+    }, 1100);
+  }
+
+  function showCenterMessage(text, onClose){
+    centerMsg.style.display = 'block';
+    centerMsg.innerText = text + '\n\nClique para continuar';
+    function close(){
+      centerMsg.style.display = 'none';
+      document.removeEventListener('click', close);
+      if (onClose) onClose();
+    }
+    document.addEventListener('click', close);
+  }
+
+  // UTIL: raycast para achar bloco sob um jogador
+  function getBlockUnder(player){
+    const ray = new THREE.Raycaster();
+    const origin = player.position.clone();
+    origin.y += 0.6;
+    ray.set(origin, new THREE.Vector3(0,-1,0));
+    const ints = ray.intersectObjects(groundParent.children, false);
+    if (ints.length>0){
+      const hit = ints[0].object;
+      return blocks.find(b => b.mesh === hit);
+    }
+    return null;
+  }
+
+  // LOOP / atualização
+  function animate(){
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, clock.getDelta());
+
+    updatePlayerControls(dt);
+    updateBlocks(dt);
+    updateCameras(dt);
+    renderSplit();
+
+  }
+
+  function updatePlayerControls(dt){
+    // Player1 (WASD)
+    let mv1 = new THREE.Vector3();
+    if (keys['KeyW']) mv1.z -= 1;
+    if (keys['KeyS']) mv1.z += 1;
+    if (keys['KeyA']) mv1.x -= 1;
+    if (keys['KeyD']) mv1.x += 1;
+    if (mv1.lengthSq()>0) mv1.normalize();
+    const speed = 6.5;
+    player1.position.x += mv1.x * speed * dt;
+    player1.position.z += mv1.z * speed * dt;
+
+    // pular P1
+    if (keys['Space'] && isOnGround(player1)) v1.y = 9;
+
+    // gravidade P1
+    v1.y -= 22 * dt;
+    player1.position.y += v1.y * dt;
+
+    // correção vertical P1
+    const bl1 = getBlockUnder(player1);
+    if (bl1 && !player1.userData.falling){
+      const top = bl1.mesh.position.y + (1.2/2);
+      const desired = top + (1.6/2);
+      if (player1.position.y <= desired + 0.28){
+        player1.position.y = desired;
+        v1.y = 0;
+      }
+    }
+
+    if (player1.userData.falling){
+      player1.position.y -= 14 * dt;
+    }
+
+    // Player2 (Arrow keys + N pular)
+    let mv2 = new THREE.Vector3();
+    if (keys['ArrowUp']) mv2.z -= 1;
+    if (keys['ArrowDown']) mv2.z += 1;
+    if (keys['ArrowLeft']) mv2.x -= 1;
+    if (keys['ArrowRight']) mv2.x += 1;
+    if (mv2.lengthSq()>0) mv2.normalize();
+    player2.position.x += mv2.x * speed * dt;
+    player2.position.z += mv2.z * speed * dt;
+
+    // pular P2 (Key 'N' ou 'Numpad0')
+    if ((keys['KeyN'] || keys['Numpad0']) && isOnGround(player2)) v2.y = 9;
+
+    // gravidade P2
+    v2.y -= 22 * dt;
+    player2.position.y += v2.y * dt;
+
+    // correção vertical P2
+    const bl2 = getBlockUnder(player2);
+    if (bl2 && !player2.userData.falling){
+      const top = bl2.mesh.position.y + (1.2/2);
+      const desired = top + (1.6/2);
+      if (player2.position.y <= desired + 0.28){
+        player2.position.y = desired;
+        v2.y = 0;
+      }
+    }
+
+    if (player2.userData.falling){
+      player2.position.y -= 14 * dt;
+    }
+
+    // limites para não sair demais da área
+    const half = (GRID_N*BLOCK_SIZE)/2 + 6;
+    [player1, player2].forEach(p=>{
+      p.position.x = Math.max(-half, Math.min(half, p.position.x));
+      p.position.z = Math.max(-half, Math.min(half, p.position.z));
+    });
+  }
+
+  function isOnGround(player){
+    const b = getBlockUnder(player);
+    if (!b) return false;
+    const top = b.mesh.position.y + (1.2/2);
+    const desired = top + (1.6/2);
+    return Math.abs(player.position.y - desired) < 0.18;
+  }
+
+  function updateBlocks(dt){
+    const now = performance.now();
+    blocks.forEach(b=>{
+      if (b.falling && b.mesh.visible){
+        const elapsed = (now - b.fallStartTime)/1000;
+        b.mesh.position.y = - (elapsed * 8);
+        b.mesh.rotation.x += dt * 2.4;
+        if (elapsed > 1.6) b.mesh.visible = false;
+      }
+    });
+  }
+
+  function updateCameras(dt){
+    // cada câmera segue seu jogador com leve lerp
+    const d1 = new THREE.Vector3(player1.position.x, player1.position.y + 20, player1.position.z + 26);
+    const d2 = new THREE.Vector3(player2.position.x, player2.position.y + 20, player2.position.z + 26);
+    cam1.position.lerp(d1, 3*dt);
+    cam2.position.lerp(d2, 3*dt);
+    cam1.lookAt(player1.position.x, player1.position.y + 1, player1.position.z);
+    cam2.lookAt(player2.position.x, player2.position.y + 1, player2.position.z);
+  }
+
+  function renderSplit(){
+    // esquerda: player1 (0..width/2)
+    const w = renderer.domElement.width;
+    const h = renderer.domElement.height;
+    renderer.setScissorTest(true);
+
+    // camera 1 viewport
+    renderer.setViewport(0, 0, w/2, h);
+    renderer.setScissor(0, 0, w/2, h);
+    renderer.render(scene, cam1);
+
+    // camera 2 viewport
+    renderer.setViewport(w/2, 0, w/2, h);
+    renderer.setScissor(w/2, 0, w/2, h);
+    renderer.render(scene, cam2);
+
+    renderer.setScissorTest(false);
+  }
+
+  </script>
+</body>
+</html>
